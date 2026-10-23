@@ -6,6 +6,7 @@ target/
 .DS_Store
 node_modules/
 .env
+.env.ps1
 .venv/
 .pytest_cache/
 __pycache__/
@@ -17,9 +18,9 @@ htmlcov/
 dist/
 build/
 
-test_config.json
 config/test_config.json
-tests/config/test_config.json
+tests/config/test_config.local.json
+tests/config/test_config.private.json
 tests/tools/MicroSIP/
 tests/helper_tool/MicroSIP/
 tests/helpers/helper_tool/MicroSIP/*.ini
@@ -29,3 +30,17 @@ tests/helpers/helper_tool/MicroSIP/*.db
 tests/helpers/helper_tool/MicroSIP/Contacts.xml
 tools/pjsip/
 tests/helpers/helper_tool/MicroSIP/MicroSIP_log.txt
+
+# Load testing: never commit runtime tokens or generated result dumps
+load test/runtime/*
+!load test/runtime/.gitkeep
+load test/results/*
+!load test/results/.gitkeep
+load test/jmeter/*.log
+load test/jmeter/backups/
+load test/capture/captured_traffic.jsonl
+load test/capture/ws_traffic.jsonl
+load test/capture/browser_diagnostics.jsonl
+load test/capture/*.pem
+load test/data/*.bak
+load test/data/BetweenTraining-TeamMembers*.csv
