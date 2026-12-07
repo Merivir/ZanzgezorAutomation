@@ -473,24 +473,52 @@ async def main_async(args):
         ok = sum(1 for r in results if r["login_ok"] and not r["error"])
         print(f"\n{ok}/{len(results)} agents fully OK. Sessions are staying open.")
 
+        def parse_agent_selector(arg_text):
+            """'' -> everyone. '5' -> first 5 agents. '3-7' -> agents 3
+            through 7 (1-based, inclusive). '1,4,9' -> exactly those agents
+            (1-based). Returns a list of 0-based indices, or None if the
+            text couldn't be parsed (caller should report that clearly
+            instead of silently defaulting to "everyone")."""
+            arg_text = arg_text.strip()
+            if not arg_text:
+                return list(range(len(agents)))
+            try:
+                if "-" in arg_text:
+                    start, end = arg_text.split("-", 1)
+                    return list(range(int(start) - 1, int(end)))
+                if "," in arg_text:
+                    return [int(x) - 1 for x in arg_text.split(",") if x.strip()]
+                return list(range(int(arg_text)))  # "5" -> first 5 agents
+            except ValueError:
+                return None
+
         if args.place_call:
             print(
                 "\nType 'call' to place a call for every agent at once (from data/6Client.csv, "
-                "cycled across agents), 'hangup' to hang up every agent's active call at once "
-                "(no-op for agents not in a call - auto-resolves any TICKET left behind by a "
-                "reached call), 'resolve' to resolve any agent stuck in TICKET without hanging up, "
-                "or 'end' to log everyone out and close."
+                "cycled across agents), or 'call 5' / 'call 3-7' / 'call 1,4,9' to target only "
+                "some agents (first 5 / agents 3-7 / exactly those, 1-based). Same targeting "
+                "works for 'hangup'/'resolve'. 'end' logs everyone out and closes."
             )
         else:
             print("\n(started without --place-call, so 'call'/'hangup' aren't available this run)")
 
         loop = asyncio.get_event_loop()
         while True:
-            typed = (await loop.run_in_executor(None, input, "\n> ")).strip().lower()
+            typed_raw = (await loop.run_in_executor(None, input, "\n> ")).strip()
+            typed = typed_raw.lower()
             if typed == "end":
                 break
-            elif typed == "call" and args.place_call:
-                print("Placing calls for all agents...")
+
+            parts = typed.split(None, 1)
+            command = parts[0] if parts else ""
+            selector_text = parts[1] if len(parts) > 1 else ""
+
+            if command == "call" and args.place_call:
+                targets = parse_agent_selector(selector_text)
+                if targets is None:
+                    print(f"Couldn't parse {selector_text!r} - use 'call', 'call 5', 'call 3-7', or 'call 1,4,9'.")
+                    continue
+                print(f"Placing calls for {len(targets)} agent(s)...")
 
                 async def call_one(i, result, page):
                     number = numbers[i % len(numbers)] if numbers else None
@@ -502,10 +530,14 @@ async def main_async(args):
                         outcome = f"skipped/FAIL ({result.get('call_error')})"
                     print(f"[{i+1}/{len(agents)}] {result['username']}: call -> {number} {outcome}")
 
-                await asyncio.gather(*(call_one(i, r, p) for i, (r, _, _, p) in enumerate(agents)))
+                await asyncio.gather(*(call_one(i, agents[i][0], agents[i][3]) for i in targets if 0 <= i < len(agents)))
                 print("Done placing calls. Type 'call' again, 'hangup', or 'end' to log out and close.")
-            elif typed == "hangup" and args.place_call:
-                print("Hanging up all agents...")
+            elif command == "hangup" and args.place_call:
+                targets = parse_agent_selector(selector_text)
+                if targets is None:
+                    print(f"Couldn't parse {selector_text!r} - use 'hangup', 'hangup 5', 'hangup 3-7', or 'hangup 1,4,9'.")
+                    continue
+                print(f"Hanging up {len(targets)} agent(s)...")
 
                 async def hangup_and_report(i, result, page):
                     await hangup_one(page, result)
@@ -517,19 +549,23 @@ async def main_async(args):
                         outcome = "hung up (no resolution needed - was BUSY/unreached)"
                     print(f"[{i+1}/{len(agents)}] {result['username']}: {outcome}")
 
-                await asyncio.gather(*(hangup_and_report(i, r, p) for i, (r, _, _, p) in enumerate(agents)))
+                await asyncio.gather(*(hangup_and_report(i, agents[i][0], agents[i][3]) for i in targets if 0 <= i < len(agents)))
                 print("Done. Type 'call' to redial, or 'end' to log out and close.")
-            elif typed == "resolve" and args.place_call:
-                print("Resolving any agent stuck in TICKET...")
+            elif command == "resolve" and args.place_call:
+                targets = parse_agent_selector(selector_text)
+                if targets is None:
+                    print(f"Couldn't parse {selector_text!r} - use 'resolve', 'resolve 5', 'resolve 3-7', or 'resolve 1,4,9'.")
+                    continue
+                print(f"Resolving {len(targets)} agent(s) stuck in TICKET...")
 
                 async def resolve_and_report(i, result, page):
                     resolved = await resolve_one(page, result)
                     outcome = "resolved back to AVAILABLE" if resolved else "not in TICKET - nothing to resolve"
                     print(f"[{i+1}/{len(agents)}] {result['username']}: {outcome}")
 
-                await asyncio.gather(*(resolve_and_report(i, r, p) for i, (r, _, _, p) in enumerate(agents)))
+                await asyncio.gather(*(resolve_and_report(i, agents[i][0], agents[i][3]) for i in targets if 0 <= i < len(agents)))
                 print("Done. Type 'call', 'hangup', or 'end' to log out and close.")
-            elif typed in ("call", "hangup", "resolve"):
+            elif command in ("call", "hangup", "resolve"):
                 print("Started without --place-call - nothing to trigger. Type 'end' to log out and close.")
             else:
                 print("Type 'call', 'hangup', 'resolve', or 'end' to log out and close." if args.place_call

@@ -52,15 +52,16 @@ python -m pip install -r requirements.txt
 The terminal prompt should begin with `(.venv)`. Activate this environment
 again whenever you open a new terminal.
 
-## 4. Create The Local Configuration
+## 4. Configure The Test Environment
 
-The real configuration is ignored by Git. Create it from the safe template:
+The shared sanitized configuration is committed at `tests/config/test_config.json`. For private credentials, create an ignored local copy and point the runner to it:
 
 ```powershell
-Copy-Item tests\config\test_config.example.json tests\config\test_config.json
+Copy-Item tests\\config\\test_config.json tests\\config\\test_config.local.json
+$env:TEST_CONFIG_PATH="tests/config/test_config.local.json"
 ```
 
-In `tests/config/test_config.json`:
+In your selected config file:
 
 1. Set `active_client` to the environment being tested.
 2. Enable the required modules and administration sections.

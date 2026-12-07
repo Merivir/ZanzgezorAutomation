@@ -4,20 +4,21 @@ This folder contains the configuration used by the automation tests.
 
 ## Files
 
-- `test_config.example.json`: safe configuration template committed to Git
-- `test_config.json`: ignored local configuration created from the template
+- `test_config.json`: safe configuration committed to Git with blank credentials
+- `test_config.local.json`: ignored private local configuration for real credentials, if needed
 - `automation_config.py`: helpers for reading config values
 - `start_testing.py`: simple runner that reads active modules and sections
 
 ## How To Configure
 
-Create your ignored local configuration from the safe template:
+Use `tests/config/test_config.json` as the shared sanitized configuration. For private credentials, create an ignored local copy and point the runner to it:
 
 ```powershell
-Copy-Item tests/config/test_config.example.json tests/config/test_config.json
+Copy-Item tests/config/test_config.json tests/config/test_config.local.json
+$env:TEST_CONFIG_PATH="tests/config/test_config.local.json"
 ```
 
-Keep credentials out of JSON when possible and set them for the current PowerShell session:
+Keep credentials out of the shared JSON. Put them in `test_config.local.json` or set them for the current PowerShell session:
 
 ```powershell
 $env:TEST_USERNAME="your-user"

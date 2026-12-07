@@ -1,6 +1,12 @@
 target/
 .idea/
 .vscode/
+
+# Live Bitbucket clones of the real product repos (backend/frontend/admin-ui),
+# kept here for local testing but tracked by their own git history, not this repo's
+/backend/
+/frontend/
+/admin-ui/
 *.iml
 *.log
 .DS_Store

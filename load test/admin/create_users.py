@@ -58,6 +58,7 @@ own default instead.
 """
 
 import argparse
+import csv
 import json
 import os
 import sys
@@ -100,6 +101,71 @@ def get_available_extensions(session, base_url):
     resp = session.get(f"{base_url}{USER_MGMT}/getActiveAvailableExtensions", timeout=20)
     resp.raise_for_status()
     return resp.json().get("data") or []
+
+
+def get_all_skills(session, base_url):
+    resp = session.get(f"{base_url}/public/skills/getAllSkills", timeout=20)
+    resp.raise_for_status()
+    return {s["name"]: s for s in (resp.json().get("data") or [])}
+
+
+def _assign_skills_and_publish(session, base_url, target_user_id, target_username, skill_ids):
+    # Same pattern confirmed on cc.imagine.ie (../admin/create_imagine_users.py) -
+    # one call per skill, then a single publish. /public/user-skills/save and
+    # /public/v2/user-mgmt/publishSkillChanges are platform-level endpoints,
+    # not company-specific, and /public/skills/getAllSkills is confirmed
+    # present on kubestg1 too (real captured traffic), so this is the same
+    # flow, just against kubestg1 instead of cc.imagine.ie.
+    assigned = 0
+    for skill_id in skill_ids:
+        r = session.post(
+            f"{base_url}/public/user-skills/save",
+            json={"userId": target_user_id, "skill": {"id": skill_id}, "grade": 1, "isMain": False},
+            timeout=30,
+        )
+        body = r.json() if r.content else {}
+        if body.get("ok", True):
+            assigned += 1
+        else:
+            log(f"  ({target_username}) skill id {skill_id} -> not ok: {body.get('data')}")
+
+    if assigned:
+        r = session.post(f"{base_url}{USER_MGMT}/publishSkillChanges", json={"userNames": [target_username]}, timeout=30)
+        body = r.json() if r.content else {}
+        if not body.get("ok", True):
+            log(f"  ({target_username}) publishSkillChanges -> not ok: {body.get('data')}")
+
+    return assigned
+
+
+def add_named_skills(session, base_url, username, skill_names, all_skills, dry_run):
+    """Adds specific named skills to an already-existing user and publishes -
+    for rolling a skill out to everyone regardless of how they were created.
+    Only skips a skill the user already has; ported as-is from
+    ../admin/create_imagine_users.py."""
+    existing = get_user(session, base_url, username)
+    if existing is None:
+        return False, "doesn't exist - this mode never creates a user, only skips/fails"
+
+    current_skill_ids = {s["id"] for s in (existing.get("skills") or [])}
+    missing_names = [s for s in skill_names if s not in all_skills]
+    if missing_names:
+        log(f"  ({username}) unknown skill name(s), skipped: {missing_names}")
+
+    to_add = [
+        all_skills[name]["id"] for name in skill_names
+        if name in all_skills and all_skills[name]["id"] not in current_skill_ids
+    ]
+    already_had = len(skill_names) - len(missing_names) - len(to_add)
+
+    if not to_add:
+        return True, f"already has all requested skill(s) ({already_had} already present) - nothing to add"
+
+    if dry_run:
+        return True, f"DRY RUN - would add {len(to_add)} skill(s) ({already_had} already present)"
+
+    assigned = _assign_skills_and_publish(session, base_url, existing["id"], username, to_add)
+    return True, f"{assigned}/{len(to_add)} new skill(s) added and published ({already_had} already present)"
 
 
 def create_one(session, base_url, source_username, new_username, password, email, target_extension, claimed_extensions, dry_run):
@@ -174,14 +240,38 @@ def create_one(session, base_url, source_username, new_username, password, email
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True, help="Existing username to duplicate from, e.g. test_admin_1")
-    parser.add_argument("--start", type=int, required=True, help="First N in test_admin_N to create")
-    parser.add_argument("--end", type=int, required=True, help="Last N in test_admin_N to create (inclusive)")
+    parser.add_argument("--source", help="Existing username to duplicate from, e.g. test_admin_1. Required unless --add-skills is used.")
+    parser.add_argument("--start", type=int, help="First N in test_admin_N to create. Required unless --add-skills is used.")
+    parser.add_argument("--end", type=int, help="Last N in test_admin_N to create (inclusive). Required unless --add-skills is used.")
     parser.add_argument("--password", default="Test12345", help="Password for new users (default: Test12345, matching existing accounts)")
     parser.add_argument("--email-domain", default="mailinator.com", help="Domain for new users' emails (default: mailinator.com - see module docstring)")
-    parser.add_argument("--start-extension", type=int, required=True, help="Extension to attach to the first new user - increments by 1 per user after that (e.g. 1032 for test_admin_13, 1033 for test_admin_14, ...)")
+    parser.add_argument("--start-extension", type=int, help="Extension to attach to the first new user - increments by 1 per user after that (e.g. 1032 for test_admin_13, 1033 for test_admin_14, ...). Required unless --add-skills is used.")
+    parser.add_argument(
+        "--add-skills", default=None,
+        help="Comma-separated skill names (e.g. email_queue,chat_queue) to add to each already-"
+        "existing user in --usernames/--usernames-file and publish - no creation, no extension "
+        "changes. Only adds skills the user doesn't already have. Doesn't need --source/--start/"
+        "--end/--start-extension.",
+    )
+    parser.add_argument(
+        "--usernames", default=None,
+        help="Comma-separated exact usernames to process - used with --add-skills.",
+    )
+    parser.add_argument(
+        "--usernames-file", default=None,
+        help="Path to a CSV like ../data/101users.csv (username,password per line, no header) - "
+        "every username in the first column is processed. Used with --add-skills, as an "
+        "alternative to --usernames for a large/existing roster.",
+    )
     parser.add_argument("--live", action="store_true", help="Actually create users (default: dry run only)")
     args = parser.parse_args()
+
+    if args.add_skills:
+        if not args.usernames and not args.usernames_file:
+            raise SystemExit("--usernames or --usernames-file is required with --add-skills")
+    else:
+        if not args.source or args.start is None or args.end is None or args.start_extension is None:
+            raise SystemExit("--source, --start, --end, and --start-extension are required unless --add-skills is used")
 
     base_url = os.environ.get("LOAD_TEST_BASE_URL", "").strip().rstrip("/")
     if not base_url:
@@ -203,6 +293,35 @@ def main():
         "content-type": "application/json",
         "accept": "application/json, text/plain, */*",
     })
+
+    if args.add_skills:
+        if args.usernames_file:
+            usernames = []
+            with open(args.usernames_file, newline="", encoding="utf-8-sig") as f:
+                for row in csv.reader(f):
+                    if row and row[0].strip():
+                        usernames.append(row[0].strip())
+        else:
+            usernames = [u.strip() for u in args.usernames.split(",") if u.strip()]
+        skill_names = [s.strip() for s in args.add_skills.split(",") if s.strip()]
+        all_skills = get_all_skills(session, base_url)
+        ok_count = 0
+        fail_count = 0
+        for i, username in enumerate(usernames):
+            try:
+                ok, note = add_named_skills(session, base_url, username, skill_names, all_skills, dry_run=not args.live)
+            except requests.exceptions.RequestException as exc:
+                ok, note = False, f"network error, skipping this user: {exc}"
+            status = "OK" if ok else "FAIL"
+            log(f"[{i + 1}/{len(usernames)}] {username}: {status} - {note}")
+            if ok:
+                ok_count += 1
+            else:
+                fail_count += 1
+            time.sleep(0.2)
+
+        log(f"\nDone. {ok_count} ok, {fail_count} failed.")
+        sys.exit(1 if fail_count else 0)
 
     ok_count = 0
     fail_count = 0

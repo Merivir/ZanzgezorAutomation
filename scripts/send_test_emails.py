@@ -226,13 +226,35 @@ def build_message(sender, recipient, client_name, index, count, run_id, rich=Fal
     return message
 
 
+def connect_smtp(sender, password):
+    smtp = smtplib.SMTP_SSL(GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, timeout=30)
+    smtp.login(sender, password)
+    return smtp
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--clients", default="", help="Comma-separated client names (default: all with an inbound address)")
     parser.add_argument("--to", default="", help="Override recipient address(es), comma-separated, for every selected client")
     parser.add_argument("--count", type=int, default=5, help="Emails to send per client (default: 5)")
+    parser.add_argument(
+        "--start-index", type=int, default=1,
+        help="Resume a partial run: skip to this index (1-based) instead of starting at 1 - e.g. "
+        "after a run sent 1-75 of --count 200 before the connection dropped, pass --start-index 76 "
+        "to send only 76-200 without resending what already went out. Subject lines/attachments "
+        "still say 'N/<count>' using the original --count, so they read as part of the same batch.",
+    )
     parser.add_argument("--senders", type=int, default=0, help="Rotate through N dummy plus-address senders (default: 0 = your own address)")
     parser.add_argument("--delay", type=float, default=2.0, help="Seconds between emails (default: 2)")
+    parser.add_argument(
+        "--reconnect-every", type=int, default=40,
+        help="Proactively reconnect to Gmail's SMTP server after this many sends in a run "
+        "(default: 40). Gmail has been observed to silently drop a long-lived SMTP session after "
+        "roughly 70-100 messages on one connection (seen as 'Connection unexpectedly closed', "
+        "then every further send failing with 'please run connect() first' since the old code "
+        "never reconnected) - periodic reconnects keep each session short enough to avoid that. "
+        "Set to 0 to disable proactive reconnects (reactive reconnect-on-failure still applies).",
+    )
     parser.add_argument(
         "--rich", action="store_true",
         help="Send styled HTML (big bold heading, numbered list) with a generated test photo "
@@ -274,21 +296,25 @@ def main():
     print("")
 
     smtp = None
+    password = None
     if not args.dry_run:
         password = _require_env("GMAIL_APP_PASSWORD").replace(" ", "")
-        smtp = smtplib.SMTP_SSL(GMAIL_SMTP_HOST, GMAIL_SMTP_PORT, timeout=30)
         try:
-            smtp.login(sender, password)
+            smtp = connect_smtp(sender, password)
         except smtplib.SMTPAuthenticationError:
             print(red_text("Gmail login failed. Check GMAIL_ADDRESS and that GMAIL_APP_PASSWORD is an app password."))
             sys.exit(1)
 
+    if args.start_index > 1:
+        print(yellow_text(f"--start-index {args.start_index} - resuming, skipping 1-{args.start_index - 1}"))
+
     sent = 0
     failed = 0
+    sends_this_connection = 0
     try:
         for client_name, recipient in targets:
             print(cyan_text(f"{client_name} -> {recipient}"))
-            for index in range(1, args.count + 1):
+            for index in range(args.start_index, args.count + 1):
                 from_address = senders[(index - 1) % len(senders)]
                 message = build_message(
                     from_address, recipient, client_name, index, args.count, run_id,
@@ -297,19 +323,52 @@ def main():
                 if args.dry_run:
                     print(yellow_text(f"  (dry-run) {message['From']}: {message['Subject']}"))
                     continue
+
+                # Gmail has been observed to silently close a long-lived SMTP
+                # session after roughly 70-100 messages on one connection -
+                # reconnect proactively every --reconnect-every sends to stay
+                # well under that, rather than finding out mid-batch.
+                if args.reconnect_every and sends_this_connection >= args.reconnect_every:
+                    try:
+                        smtp.quit()
+                    except Exception:
+                        pass
+                    smtp = connect_smtp(sender, password)
+                    sends_this_connection = 0
+
                 try:
                     smtp.send_message(message)
                     sent += 1
+                    sends_this_connection += 1
                     print(green_text(f"  Sent {index}/{args.count} from {from_address[1]}"))
-                except smtplib.SMTPException as error:
-                    failed += 1
-                    print(red_text(f"  Failed {index}/{args.count}: {error}"))
+                except (smtplib.SMTPServerDisconnected, smtplib.SMTPException, OSError) as error:
+                    # The connection itself died (not just this one message
+                    # being rejected) - reconnect once and retry this same
+                    # message before counting it as failed. Without this, a
+                    # single dropped connection used to fail every remaining
+                    # email in the run (confirmed: a 200-email run sent 75,
+                    # then failed 76-200 with "please run connect() first"
+                    # because the old code never reconnected).
+                    print(yellow_text(f"  Connection issue ({error}) - reconnecting and retrying..."))
+                    try:
+                        smtp = connect_smtp(sender, password)
+                        sends_this_connection = 0
+                        smtp.send_message(message)
+                        sent += 1
+                        sends_this_connection += 1
+                        print(green_text(f"  Sent {index}/{args.count} from {from_address[1]} (after reconnect)"))
+                    except (smtplib.SMTPException, OSError) as retry_error:
+                        failed += 1
+                        print(red_text(f"  Failed {index}/{args.count}: {retry_error}"))
                 if index < args.count:
                     time.sleep(args.delay)
             print("")
     finally:
         if smtp:
-            smtp.quit()
+            try:
+                smtp.quit()
+            except Exception:
+                pass
 
     if not args.dry_run:
         print(cyan_text(f"Done. Sent: {sent}, Failed: {failed}"))

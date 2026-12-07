@@ -33,13 +33,11 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-Copy-Item tests\config\test_config.example.json tests\config\test_config.json
 ```
 
 ## One-place client config
 
-Copy `tests/config/test_config.example.json` to the ignored local
-`tests/config/test_config.json`, then select the active client there. Supply
+Edit the shared sanitized `tests/config/test_config.json`, or create ignored `tests/config/test_config.local.json` for private credentials. Supply
 credentials through `TEST_USERNAME`, `TEST_PASSWORD`, `DB_HOST`, `DB_PORT`,
 `DB_NAME`, `DB_USER`, and `DB_PASSWORD` environment variables.
 
@@ -80,6 +78,7 @@ Extension type is selected by each workflow: current PJSIP helpers pass `pjsip`,
 | Client key | Base URL | Company name | PJSIP | WebRTC |
 | --- | --- | --- | --- | --- |
 | `kube1` | `https://kube1.teamsolutions.am` | `kube1` | Yes | No |
+| `kubestg` | `https://kubestg.teamsolutions.am` | `kubestg` | Yes | No |
 | `newhzor` | `https://new-hzor.teamsolutions.am/` | `new-hzor` | Yes | Yes |
 | `ameria` | `https://ameria.teamsolutions.am/` | `Ameria` | Yes | Yes |
 
